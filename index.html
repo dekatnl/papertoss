@@ -43,7 +43,7 @@ function read(key,fallback){try{return JSON.parse(localStorage.getItem('pt2'+key
 function write(key,v){try{localStorage.setItem('pt2'+key,JSON.stringify(v))}catch{saved=false}}
 table=read('scores',[])
 if(!table.length){for(let i=0;i<3;i++){try{let n=+localStorage['propBest'+i];if(n)table.push({n,i,j:2,id:'old'+i})}catch{}}table.sort((a,b)=>b.n-a.n)}
-;[mode,dist,mute]=read('settings',[1,0,false])
+;{let v=read('settings',null);if(Array.isArray(v)&&winds[v[0]]&&ranges[v[1]])[mode,dist,mute]=v}
 function refresh(){
 best=table[0]?.n||0;r.innerText=best;s.innerText=score
 level.innerText='Wind · '+winds[mode];distance.innerText='Afstand · '+ranges[dist];sound.innerText='Geluid · '+(mute?'Uit':'Aan')
@@ -90,14 +90,18 @@ a.onpointerdown=e=>{
 if(Math.abs(Z-goal)>1||flight||drag||point(e)[1]<505)return
 a.setPointerCapture(e.pointerId);drag={id:e.pointerId,p:point(e),dx:0,dy:0,t:performance.now()}
 try{ac??=new AudioContext();ac.resume()}catch{}}
-a.onpointermove=e=>{if(drag?.id===e.pointerId){let [x,y]=point(e);drag.dx=x-drag.p[0];drag.dy=drag.p[1]-y}}
+a.onpointermove=e=>{if(drag?.id!==e.pointerId)return
+let [x,y]=point(e),p=drag.p
+// Stilhouden of eerst naar beneden bewegen telt niet mee: de worp begint pas bij de veeg omhoog.
+if(y>p[1]||!drag.go&&Math.hypot(x-p[0],y-p[1])<6){if(y>p[1]){drag.p=[x,y];drag.go=false}drag.t=performance.now()}else drag.go=true
+drag.dx=x-drag.p[0];drag.dy=drag.p[1]-y}
 a.onpointercancel=()=>drag=null
 a.onpointerup=e=>{
 if(drag?.id!==e.pointerId)return
-a.onpointermove(e);let {dx,dy,t}=drag;drag=null;if(dy<32)return
+a.onpointermove(e);try{ac?.resume()}catch{}let {dx,dy,t}=drag;drag=null;if(dy<32)return
 let speed=dy/Math.max(45,performance.now()-t)
-let T=.76+Z*.00082,aim=Math.max(-1.3,Math.min(1.3,dx/dy)),power=Math.min(1.103,Math.max(.78,.952+.045*speed-Math.max(0,76-dy)*.0025))
-flight={x:0,y:56.28,z:0,vx:aim*Z*.84/T,vy:390*T+8.72/T,vz:Z*power/T,t:0,turn:0,spin:8+aim*4,inside:false}
+let T=.76+Z*.00082,aim=clamp(dx/dy,-1.3,1.3),power=Math.min(1.103,Math.max(.78,.952+.045*speed-Math.max(0,76-dy)*.0025))
+flight=launch(aim,power,T)
 first=false;fx(0,.35,0,true)}
 function oval(x,y,w,h,col,stroke,l=1){c.beginPath();c.ellipse(x,y,w,h,0,0,2*pi);if(col){c.fillStyle=col;c.fill()}if(stroke){c.lineWidth=l;c.strokeStyle=stroke;c.stroke()}}
 function grad(x,w,...colors){let g=c.createLinearGradient(x,0,x+w,0);colors.forEach((v,i)=>g.addColorStop(i/(colors.length-1),v));return g}
@@ -127,49 +131,69 @@ function bin(front){
  let k=scale(Z);c.save();c.translate(200,255);c.scale(k,k);c.translate(-200,-255);drawBin(front);c.restore()
 }
 const clamp=(x,a,b)=>Math.max(a,Math.min(x,b))
-function contact(f,x,y,z,depth,bounce,kind){
+// Zonder wind landt de prop precies op de lijn van de veeg; de wind duwt hem daar zichtbaar vanaf.
+function launch(aim,power,T){
+ let z=Z*power,k=scale(z),reach=(503-135*k)/k
+ return {x:0,y:56.28,z:0,vx:aim*reach/T,vy:390*T+8.72/T,vz:z/T,t:0,turn:0,spin:8+aim*4,inside:false}
+}
+function contact(f,x,y,z,depth,bounce,grip,kind){
  if(depth<=0)return
  f.x+=x*depth;f.y+=y*depth;f.z+=z*depth
  let vn=f.vx*x+f.vy*y+f.vz*z
  if(vn>=0)return
- let drag=kind==='floor'?.68:.88,imp=(drag+bounce)*vn
- f.vx=f.vx*drag-x*imp;f.vy=f.vy*drag-y*imp;f.vz=f.vz*drag-z*imp
- f.spin*=-.65
- if(vn< -42&&(!f.last||f.t-f.last>.06)){fx(kind==='rim'?248:0,.14,0,kind!=='rim');f.last=f.t}
- if(kind==='floor'&&!f.end)f.end=f.t+.49
+ // Stuiteren loodrecht op het vlak, wrijving langs het vlak.
+ let push=-vn*(vn< -30?1+bounce:1)
+ f.vx+=x*push;f.vy+=y*push;f.vz+=z*push
+ let n=f.vx*x+f.vy*y+f.vz*z,tx=f.vx-n*x,ty=f.vy-n*y,tz=f.vz-n*z,v=Math.hypot(tx,ty,tz)
+ if(v>0){let q=Math.min(1,grip*push/v);f.vx-=tx*q;f.vy-=ty*q;f.vz-=tz*q}
+ if(vn< -42){
+ f.spin=f.spin*.3+f.vx/16
+ if(!f.last||f.t-f.last>.06){fx(kind==='rim'?248:0,.14,0,kind!=='rim');f.last=f.t}
+ }else if(y>.7)f.spin=f.vx/11
+ if(kind!=='rim'&&y>.7&&!f.end)f.end=f.t+.6
 }
-function block(f,x1,x2,y1,y2,z1,z2){
- let x=f.x-clamp(f.x,x1,x2),y=f.y-clamp(f.y,y1,y2),z=f.z-clamp(f.z,z1,z2)
- let n=Math.hypot(x,y,z)
- if(n>0&&n<11)contact(f,x/n,y/n,z/n,11-n,.25,'office')
+// Obstakels volgens de foto: [hoogte onder, hoogte boven, x,z, x,z, ...] met een bolle plattegrond.
+// Ze lopen door langs de kijklijn, zodat de prop nooit over iets heen wordt getekend waar hij achter ligt.
+const office=[
+ [0,130,-194,372,5,513,90,1300,-600,1300],
+ [0,330,64,472,-87,574,-174,1303,128,1099],
+ [0,330,-87,574,-330,420,-900,1400,-174,1303],
+ [0,193,-195,365,-143,365,-143,410,-195,410],
+ [0,115,-143,365,-102,365,-102,410,-143,410],
+ [0,146,-160,297,-600,297,-800,975,-400,975],
+ [0,116,95,223,300,37,900,600,190,601],
+ [0,600,123,262,500,262,900,1096,369,1096],
+ [116,190,117,216,150,216,150,245,120,245],
+ [0,600,-900,900,900,900,900,1400,-900,1400]]
+function block(f,b){
+ let px=0,pz=0,best=1e9,pos=false,neg=false
+ for(let i=2;i<b.length;i+=2){
+ let j=i+2<b.length?i+2:2,ax=b[i],az=b[i+1],ex=b[j]-ax,ez=b[j+1]-az
+ let side=ex*(f.z-az)-ez*(f.x-ax);if(side>0)pos=true;if(side<0)neg=true
+ let u=clamp(((f.x-ax)*ex+(f.z-az)*ez)/(ex*ex+ez*ez),0,1),x=f.x-ax-u*ex,z=f.z-az-u*ez,q=Math.hypot(x,z)
+ if(q<best){best=q;px=x;pz=z}
+ }
+ if(!(pos&&neg))px=pz=0
+ let y=f.y-clamp(f.y,b[0],b[1]),n=Math.hypot(px,y,pz)
+ if(n>0&&n<11)contact(f,px/n,y/n,pz/n,11-n,.3,.3,'office')
 }
 function step(f,h){
  f.t+=h;f.turn+=f.spin*h
- let windForce=f.inside||f.end?0:64*wind
- f.x+=f.vx*h+.5*windForce*h*h;f.vx+=windForce*h
+ // De getoonde wind werkt de hele vlucht, luwt vlak boven de vloer en valt weg in de emmer.
+ let shelter=f.inside?clamp((f.y-45)/20,0,1):f.y<16?.35:1,push=64*wind*shelter
+ f.x+=f.vx*h+.5*push*h*h;f.vx+=push*h
  f.y+=f.vy*h-390*h*h;f.vy-=780*h;f.z+=f.vz*h
- // Sphere against a circular lip and a tapered shell in world coordinates.
+ // Rand en wand als capsule: altijd het dichtstbijzijnde punt van de schuine wand, van binnen en van buiten.
  let q=Math.hypot(f.x,f.z-Z),nx=q?f.x/q:1,nz=q?(f.z-Z)/q:0
- let dr=q-36,dh=f.y-65,l=Math.hypot(dr,dh)
- if(l<13&&l>0)contact(f,nx*dr/l,dh/l,nz*dr/l,13-l,.31,'rim')
- q=Math.hypot(f.x,f.z-Z)
- if(f.y<=65&&q<36&&!f.inside){f.inside=true;f.vz*=.55;f.vx*=.55}
- if(f.y<65){
- let side=f.inside?-1:1,rad=26+9*f.y/65,n=Math.hypot(1,9/65)
- contact(f,side*nx/n,-side*9/65/n,side*nz/n,12-side*(q-rad)/n,.22,'rim')
- }
+ let u=clamp(((q-26)*9+f.y*65)/4306,0,1),dr=q-26-9*u,dh=f.y-65*u,l=Math.hypot(dr,dh)
+ if(l>0&&l<12)contact(f,nx*dr/l,dh/l,nz*dr/l,12-l,.28,.15,'rim')
+ f.inside=f.y<65&&Math.hypot(f.x,f.z-Z)<35
  if(f.inside&&f.y<53&&!f.hit){
  f.hit=true;f.end=f.t+.68;add();fx(0,.22,0,true);fx(660,.22,.07);fx(990,.32,.16)
  }
- contact(f,0,1,0,11-f.y,.24,'floor')
- if(!f.inside){
- block(f,-500,500,0,500,401,490)
- block(f,-310,3,0,108,388,401)
- block(f,-250,-88,0,175,319,400)
- block(f,119,380,0,146,224,370)
- block(f,144,230,146,220,260,325)
- }
- if(!f.hit&&(f.t>2.65||Math.abs(f.x)>420)&&!f.end)f.end=f.t+.1
+ contact(f,0,1,0,11-f.y,.3,.4,'floor')
+ if(!f.inside)for(let b of office)block(f,b)
+ if(!f.end&&(f.t>2.65||Math.abs(f.x)>420))f.end=f.t+.15
  if(f.end&&f.t>=f.end){if(!f.hit)score=0;flight=null;next()}
 }
 function frame(now){
@@ -182,22 +206,22 @@ function frame(now){
  let f=flight
  if(f){
  let k=scale(f.z),X=200+k*f.x,Y=255+(200-f.y)*k
- if(f.t>.15&&!f.inside)shadow(X,255+200*k,20*k,5*k,Math.max(0,.5-f.y*.0028))
- let behind=f.z>Z&&!f.inside&&f.y<80,near=!f.inside&&f.z<=Z&&f.y<80
- function paper(){if(!f.inside||f.y>40)ball(X,Y,11*k,f.turn)}
- if(behind)paper()
- bin(false)
- if(!behind&&!near)paper()
- bin(true)
- if(near)paper()
+ if(!f.inside)shadow(X,255+200*k,20*k,5*k,Math.max(0,.5-f.y*.0028)*Math.min(1,f.t*5))
+ let kz=scale(Z),above=Math.hypot(f.x,f.z-Z)<35
+ let layer=f.inside||above?1:f.z>Z?0:2
+ function paper(n){if(n!==layer)return
+ c.save();if(f.inside){c.beginPath();c.rect(0,0,400,255+195*kz);c.clip()}
+ if(f.end&&!f.hit)c.globalAlpha=clamp((f.end-f.t)/.15,0,1)
+ ball(X,Y,11*k,f.turn);c.restore()}
+ paper(0);bin(false);paper(1);bin(true);paper(2)
  if(f.hit)label('+1',200,255+135*scale(Z)-32-(f.t-f.end+.68)*65,29)
  }else{bin(false);bin(true)}
  fan()
- label(Math.abs(wind).toFixed(2),200,610,23)
+ label(Math.abs(wind).toFixed(2).replace('.',','),200,610,23)
  c.save();c.translate(200,626);c.scale(Math.sign(wind)*(1+Math.abs(wind)*.055),1);c.fillStyle=Math.abs(wind)>3.6?'#ffcd68':'white';c.shadowColor='#142332';c.shadowBlur=4;c.fill(new Path2D('M-29 -2H16V-7L31 0 16 7V2H-29Z'));c.restore()
  if(!flight&&Z===goal){
  shadow(202,797,58,14,.75)
- c.save();c.translate(200,758);c.rotate(drag?Math.atan2(drag.dx,Math.max(10,drag.dy)):0);c.translate(0,-54+4*Math.sin(now/260));c.fillStyle='#fff';c.shadowColor='#182433';c.shadowBlur=6;c.fill(new Path2D('M-5 0V-21H-14L0 -39 14 -21H5V0Z'));c.restore()
+ c.save();c.translate(200,758);c.rotate(drag?Math.atan(clamp(drag.dx/Math.max(10,drag.dy),-1.3,1.3)):0);c.translate(0,-54+4*Math.sin(now/260));c.fillStyle='#fff';c.shadowColor='#182433';c.shadowBlur=6;c.fill(new Path2D('M-5 0V-21H-14L0 -39 14 -21H5V0Z'));c.restore()
  ball(200,758,39,0)
  if(first&&!drag)label('Veeg omhoog',200,819,15)
  }}
